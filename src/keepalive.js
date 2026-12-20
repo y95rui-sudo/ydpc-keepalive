@@ -82,12 +82,26 @@ function body(req){return new Promise((res,rej)=>{let n=0;const ch=[];
  req.on('end',()=>{try{res(JSON.parse(Buffer.concat(ch).toString('utf8')||'{}'))}catch(e){rej(e)}});req.on('error',rej);});}
 function json(res,code,obj){res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',
  'X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(obj));}
-function statusList(){return clients.map(c=>({id:c.account.id,name:c.account.name||'',user:mask(c.account.user||''),
- status:(c.metrics&&c.metrics.status)||'unknown',result:(c.metrics&&c.metrics.lastHeartbeatResult)||'',
- at:(c.metrics&&c.metrics.lastHeartbeatTime)||'',keepAlive:!(c.account.features&&c.account.features.keepAlive===false),
- running:!!c.workerRunning,autoBoot:!!c.account.autoBoot,authMode:c.account.authMode||(c.account.password?'password':'sms'),needsSms:(!c.account.password||c.account.authMode==='sms')&&!(c.sohoClient&&c.sohoClient.sohoToken),
- stats:c.account._stats||{reconnects:0,autoRestarts:0,lastReconnectAt:'',lastAutoRestartAt:'',totalOfflineSec:0},
- vms:((c.metrics&&c.metrics.vms)||c.account.vms||[]).map(v=>({name:v.vmName||'',status:v.vmStatus||'',remain:v.remainText||'',remainHours:(typeof v.remainHours==='number'?v.remainHours:null)}))}));}
+// 状态列表必须容错：单个账号落盘形状异常（旧版数据/vms含空项等）不能让整个面板500卡加载
+function statusList(){return clients.map(c=>{try{
+ const acc=c.account||{},m=c.metrics||{};
+ const rawVms=Array.isArray(m.vms)&&m.vms.length?m.vms:(Array.isArray(acc.vms)?acc.vms:[]);
+ const st=(acc._stats&&typeof acc._stats==='object')?acc._stats:{};
+ return{id:String(acc.id||''),name:String(acc.name||''),user:mask(acc.user||''),
+ status:String(m.status||'unknown'),result:String(m.lastHeartbeatResult||''),
+ at:String(m.lastHeartbeatTime||''),keepAlive:!(acc.features&&acc.features.keepAlive===false),
+ running:!!c.workerRunning,autoBoot:!!acc.autoBoot,authMode:acc.authMode||(acc.password?'password':'sms'),
+ needsSms:(!acc.password||acc.authMode==='sms')&&!(c.sohoClient&&c.sohoClient.sohoToken),
+ stats:{reconnects:Number(st.reconnects)||0,autoRestarts:Number(st.autoRestarts)||0,
+  lastReconnectAt:String(st.lastReconnectAt||''),lastAutoRestartAt:String(st.lastAutoRestartAt||''),
+  totalOfflineSec:Number(st.totalOfflineSec)||0},
+ vms:rawVms.filter(v=>v&&typeof v==='object').map(v=>({name:String(v.vmName||''),status:String(v.vmStatus||''),
+  remain:String(v.remainText||''),remainHours:(typeof v.remainHours==='number'?v.remainHours:null)}))};
+ }catch(e){log('PANEL','状态组装失败: '+(e&&e.message||e));
+  return{id:String((c.account&&c.account.id)||''),name:String((c.account&&c.account.name)||''),
+   user:mask((c.account&&c.account.user)||''),status:'unknown',result:'状态读取异常',at:'',
+   keepAlive:true,running:false,autoBoot:false,authMode:'password',needsSms:false,
+   stats:{reconnects:0,autoRestarts:0,lastReconnectAt:'',lastAutoRestartAt:'',totalOfflineSec:0},vms:[]};}});}
 // ---- 账号操作（面板与企业微信指令共用） ----
 function fail(code,msg){const e=new Error(msg);e.code=code;return e;}
 function matchClients(q){q=String(q||'').trim();if(!q)return clients.slice();
@@ -429,13 +443,29 @@ small{color:#999}
 @media(max-width:380px){.grid{grid-template-columns:1fr}}
 </style></head><body><h1>移动云电脑保活</h1><div id="app">加载中…</div>
 <script>
-let csrf='';
-async function api(p,m,b){const r=await fetch(p,{method:m||'GET',headers:{'Content-Type':'application/json','X-CSRF':csrf},
- body:b?JSON.stringify(b):undefined});const d=await r.json().catch(()=>({}));if(d.csrf)csrf=d.csrf;return[r.status,d];}
+let csrf='',loadFailed=false,retryTimer=null;
+async function api(p,m,b){let ctl=null,timer=null;
+ try{if(typeof AbortController!=='undefined'){ctl=new AbortController();
+  timer=setTimeout(()=>ctl.abort(),8000);}}catch(e){}
+ try{const r=await fetch(p,{method:m||'GET',headers:{'Content-Type':'application/json','X-CSRF':csrf},
+  body:b?JSON.stringify(b):undefined,signal:ctl?ctl.signal:undefined});
+  const d=await r.json().catch(()=>({}));if(d.csrf)csrf=d.csrf;return[r.status,d];}
+ finally{if(timer)clearTimeout(timer);}}
+function showLoadError(msg){loadFailed=true;
+ document.getElementById('app').innerHTML='<div class="card"><p class="off">面板加载失败：'+esc(msg)+'</p>'+
+ '<p><small>服务可能正在重启，几秒后自动重试；也可以点下面按钮立即重试。</small></p>'+
+ '<button onclick="render()">立即重试</button></div>';
+ if(retryTimer)clearTimeout(retryTimer);
+ retryTimer=setTimeout(()=>{if(loadFailed)render();},3000);}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-async function render(){const[code,d]=await api('/api/status');
+async function render(){try{await renderInner();loadFailed=false;
+ if(retryTimer){clearTimeout(retryTimer);retryTimer=null;}}
+ catch(e){showLoadError(e&&e.name==='AbortError'?'请求超时':((e&&e.message)||'网络错误'));}}
+async function renderInner(){const[code,d]=await api('/api/status');
  if(code===401){document.getElementById('app').innerHTML='<div class="card"><p>请输入面板密码</p>'+
   '<input id="pw" type="password" placeholder="访问密码"><button onclick="login()">登录</button></div>';return;}
+ if(code!==200||!d||!Array.isArray(d.accounts))
+  throw new Error((d&&d.error)||('状态接口异常 HTTP '+code));
  let h='<div class="grid">';
  for(const a of d.accounts){
   const dot=a.status==='online'?'on':(a.status==='paused'?'paused':'off');
@@ -447,11 +477,11 @@ async function render(){const[code,d]=await api('/api/status');
    ((a.stats&&(a.stats.reconnects||a.stats.autoRestarts))?'<br>重连'+a.stats.reconnects+'次 · 自动重启'+a.stats.autoRestarts+'次':'')+'</div>'+
    (a.needsSms?'<div class="warn">登录态失效，需验证码补登</div>':'')+
    '<div class="acc-ops"><label class="switch"><input type="checkbox" '+(a.keepAlive?'checked':'')+
-   ' onchange="toggle(\''+a.id+'\',this.checked)">保活</label>'+
-   '<button onclick="restartAcc(\''+a.id+'\')">重启</button>'+
-   '<button onclick="powerAcc(\''+a.id+'\',\'poweron\')">开机</button>'+
-   '<button onclick="powerAcc(\''+a.id+'\',\'shutdown\')">关机</button>'+
-   '<button class="del" onclick="del(\''+a.id+'\')">删除</button></div></div>';}
+   ' onchange="toggle(\\''+a.id+'\\',this.checked)">保活</label>'+
+   '<button onclick="restartAcc(\\''+a.id+'\\')">重启</button>'+
+   '<button onclick="powerAcc(\\''+a.id+'\\',\\'poweron\\')">开机</button>'+
+   '<button onclick="powerAcc(\\''+a.id+'\\',\\'shutdown\\')">关机</button>'+
+   '<button class="del" onclick="del(\\''+a.id+'\\')">删除</button></div></div>';}
  h+='</div>';
  if(!d.accounts.length)h+='<div class="card">暂无账号，下面添加</div>';
  h+='<div class="cols"><div class="card"><b>验证码登录</b> <small>无需密码，登录态加密保存；失效后在面板重新收码补登</small><br>'+
@@ -479,7 +509,8 @@ async function render(){const[code,d]=await api('/api/status');
  h+='<div class="card"><b>日志</b><pre id="logs"></pre></div>';
  h+='<button onclick="logout()">退出登录</button>';
  document.getElementById('app').innerHTML=h;
- const[,l]=await api('/api/logs');document.getElementById('logs').textContent=(l.logs||[]).join('\\n');}
+ try{const[,l]=await api('/api/logs');const el=document.getElementById('logs');
+  if(el)el.textContent=((l&&l.logs)||[]).join('\\n');}catch(e){}}
 async function login(){const[code]=await api('/api/login','POST',{password:document.getElementById('pw').value});
  if(code!==200)alert('密码错误');render();}
 async function logout(){await api('/api/logout','POST',{});csrf='';render();}
@@ -514,7 +545,7 @@ async function wecomTest(){const[code,d]=await api('/api/wecom/test','POST',weco
 async function add(){const[code,d]=await api('/api/accounts','POST',{user:document.getElementById('u').value,
  password:document.getElementById('p').value,name:document.getElementById('n').value});
  if(code!==200)alert(d.error||'添加失败');render();}
-render();setInterval(()=>{if(csrf&&document.activeElement&&document.activeElement.tagName!=='INPUT')render();},10000);
+render();setInterval(()=>{if((csrf||loadFailed)&&!(document.activeElement&&document.activeElement.tagName==='INPUT'))render();},10000);
 </script></body></html>`;
 // Host白名单：本机+局域网私有地址/本机名放行，公网域名/IP拒绝（防DNS重绑定；面板另有访问密码+CSRF）
 function hostAllowed(h){
