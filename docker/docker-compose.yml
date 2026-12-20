@@ -1,0 +1,14 @@
+services:
+  ydpc-keepalive:
+    build: {context: .., dockerfile: docker/Dockerfile}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    ports: ["127.0.0.1:18767:18767"]
+    environment:
+      YDPC_ACCOUNTS: "${YDPC_ACCOUNTS:?请在.env填写}"
+      YDPC_PASSPHRASE: "${YDPC_PASSPHRASE:?请在.env填写强口令}"
+    volumes: [ydpc-data:/data]
+volumes: {ydpc-data: {}}
