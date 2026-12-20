@@ -6,9 +6,12 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 256m
+    # 面板只发布到宿主127.0.0.1，局域网/公网连不上；远程访问走SSH隧道
     ports: ["127.0.0.1:18767:18767"]
     environment:
-      YDPC_ACCOUNTS: "${YDPC_ACCOUNTS:?请在.env填写}"
+      YDPC_ACCOUNTS: "${YDPC_ACCOUNTS:-}"
       YDPC_PASSPHRASE: "${YDPC_PASSPHRASE:?请在.env填写强口令}"
+      YDPC_PANEL_PASSWORD: "${YDPC_PANEL_PASSWORD:-}"
+      YDPC_BIND: "0.0.0.0"
     volumes: [ydpc-data:/data]
 volumes: {ydpc-data: {}}
