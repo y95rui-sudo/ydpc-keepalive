@@ -1,7 +1,8 @@
 /**
  * cron: 0 0 1 1 *
  * name: 移动云电脑保活
- * 青龙环境变量: YDPC_ACCOUNTS=手机号:密码:备注  YDPC_PASSPHRASE=强口令
+ * 青龙环境变量: YDPC_PASSPHRASE=强口令(必填,兼面板密码) YDPC_ACCOUNTS=手机号:密码:备注(可留空,面板添加) YDPC_PANEL_PASSWORD=面板密码(可选)
+ * 面板 http://127.0.0.1:18767 只绑本机，远程走SSH隧道
  * 常驻运行，青龙里手动运行一次即可，勿设定时重复拉起（脚本自带单例锁）
  */
 const fs=require('fs'),path=require('path');
