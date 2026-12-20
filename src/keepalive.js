@@ -37,8 +37,9 @@ function makeClient(acc){const c=new YdpcClient(acc,{appendLog:(src,msg)=>log(sr
 accounts.forEach(makeClient);
 async function startClient(c){await c.login().catch(e=>log('LOGIN','['+(c.account.name||'')+'] 登录失败: '+(e&&e.message||e)));
  if(c.account.features&&c.account.features.keepAlive===false){log('KEEP','['+(c.account.name||'')+'] 保活已关闭，跳过');return;}
- c.startKeepAliveWorker();}
+ if(!c.workerRunning)c.startKeepAliveWorker();}
 // ---- Web面板 ----
+const smsPending=new Map(); // phone -> {client,acc,lastSend,attempts,exp}
 const sessions=new Map(); // token -> {exp,csrf}
 const fails=new Map();    // ip -> {n,until}
 function sha(s){return crypto.createHash('sha256').update(String(s)).digest()}
@@ -52,7 +53,7 @@ function json(res,code,obj){res.writeHead(code,{'Content-Type':'application/json
 function statusList(){return clients.map(c=>({id:c.account.id,name:c.account.name||'',user:mask(c.account.user||''),
  status:(c.metrics&&c.metrics.status)||'unknown',result:(c.metrics&&c.metrics.lastHeartbeatResult)||'',
  at:(c.metrics&&c.metrics.lastHeartbeatTime)||'',keepAlive:!(c.account.features&&c.account.features.keepAlive===false),
- running:!!c.workerRunning,autoBoot:!!c.account.autoBoot,
+ running:!!c.workerRunning,autoBoot:!!c.account.autoBoot,authMode:c.account.authMode||(c.account.password?'password':'sms'),needsSms:(!c.account.password||c.account.authMode==='sms')&&!(c.sohoClient&&c.sohoClient.sohoToken),
  vms:((c.metrics&&c.metrics.vms)||[]).map(v=>({name:v.vmName||'',status:v.vmStatus||'',remain:v.remainText||''}))}));}
 const PAGE=`<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>移动云电脑保活</title>
@@ -73,10 +74,15 @@ async function render(){const[code,d]=await api('/api/status');
  for(const a of d.accounts){h+='<div class="card"><b>'+esc(a.name)+'</b> <small>'+esc(a.user)+'</small> '+
   '<span class="'+(a.status==='online'?'on':'off')+'">'+esc(a.status)+'</span><br><small>'+esc(a.result)+' '+esc(a.at)+'</small>'+
   (a.vms.length?'<br><small>'+a.vms.map(v=>esc(v.name)+' '+esc(v.status)+' '+esc(v.remain)).join('；')+'</small>':'')+
+  (a.needsSms?'<br><span class="off">登录态失效，需验证码补登（在下方验证码登录填同一手机号）</span>':'')+
   '<br><label><input type="checkbox" '+(a.keepAlive?'checked':'')+' onchange="toggle(\\''+a.id+'\\',this.checked)"> 保活</label> '+
   '<button onclick="del(\\''+a.id+'\\')">删除</button></div>';}
  if(!d.accounts.length)h+='<div class="card">暂无账号，下面添加</div>';
- h+='<div class="card"><b>添加账号</b><br><input id="u" placeholder="手机号"><input id="p" type="password" placeholder="和家亲密码">'+
+ h+='<div class="card"><b>验证码登录</b> <small>无需密码，登录态加密保存；失效后在面板重新收码补登</small><br>'+
+  '<input id="su" placeholder="手机号"><input id="sn" placeholder="备注（可选）">'+
+  '<button id="sendBtn" onclick="sendSms()">发送验证码</button><br>'+
+  '<input id="sc" placeholder="短信验证码" inputmode="numeric"><button onclick="smsLogin()">验证码登录并保活</button></div>';
+ h+='<div class="card"><b>密码添加账号</b><br><input id="u" placeholder="手机号"><input id="p" type="password" placeholder="和家亲密码">'+
   '<input id="n" placeholder="备注"><button onclick="add()">添加并保活</button></div>';
  h+='<div class="card"><b>日志</b><pre id="logs"></pre></div>';
  h+='<button onclick="logout()">退出登录</button>';
@@ -87,10 +93,20 @@ async function login(){const[code]=await api('/api/login','POST',{password:docum
 async function logout(){await api('/api/logout','POST',{});csrf='';render();}
 async function toggle(id,on){await api('/api/toggle','POST',{id:id,on:on});render();}
 async function del(id){if(confirm('删除该账号？')){await api('/api/accounts/delete','POST',{id:id});render();}}
+async function sendSms(){const u=document.getElementById('su').value.trim();
+ const[code,d]=await api('/api/sms/send','POST',{user:u,name:document.getElementById('sn').value});
+ if(code!==200){alert(d.error||'发送失败');return;}
+ alert('验证码已发送到 '+u+'，请查收短信');
+ let t=60;const btn=document.getElementById('sendBtn');if(btn){btn.disabled=true;
+  const iv=setInterval(()=>{t--;if(!document.getElementById('sendBtn')){clearInterval(iv);return;}
+   btn.textContent=t>0?t+'秒后重发':'发送验证码';if(t<=0){btn.disabled=false;clearInterval(iv);}},1000);}}
+async function smsLogin(){const[code,d]=await api('/api/sms/login','POST',{user:document.getElementById('su').value.trim(),
+ code:document.getElementById('sc').value.trim(),name:document.getElementById('sn').value});
+ if(code!==200){alert(d.error||'登录失败');return;}alert('登录成功，已开始保活');render();}
 async function add(){const[code,d]=await api('/api/accounts','POST',{user:document.getElementById('u').value,
  password:document.getElementById('p').value,name:document.getElementById('n').value});
  if(code!==200)alert(d.error||'添加失败');render();}
-render();setInterval(()=>{if(csrf)render();},10000);
+render();setInterval(()=>{if(csrf&&document.activeElement&&document.activeElement.tagName!=='INPUT')render();},10000);
 </script></body></html>`;
 const server=http.createServer(async(req,res)=>{
  try{
@@ -130,6 +146,49 @@ const server=http.createServer(async(req,res)=>{
     if(b.on){log('PANEL','['+(c.account.name||'')+'] 面板开启保活');startClient(c);}
     else{log('PANEL','['+(c.account.name||'')+'] 面板关闭保活');c.stopKeepAliveWorker&&c.stopKeepAliveWorker();}
     return json(res,200,{ok:true});}
+   if(url==='/api/sms/send'){
+    const user=String(b.user||'').trim();
+    if(!/^1\d{10}$/.test(user))return json(res,400,{error:'手机号不正确'});
+    const now=Date.now();let pend=smsPending.get(user);
+    if(pend&&now-pend.lastSend<60000)return json(res,429,{error:'发送太频繁，请60秒后再试'});
+    try{
+     const exist=clients.find(x=>x.account.user===user);
+     if(exist){await exist.sendSmsCode(user);
+      smsPending.set(user,{client:exist,acc:exist.account,existing:true,lastSend:now,attempts:0,exp:now+10*60*1000});}
+     else{
+      if(!pend||pend.existing||pend.exp<now){
+       const acc={id:'acc'+Date.now().toString(36),user,password:'',authMode:'sms',
+        name:String(b.name||user).trim().slice(0,32),platform:'ydpc',features:{keepAlive:true},
+        keepaliveInterval:parseInt(process.env.YDPC_INTERVAL||'600'),autoBoot:process.env.YDPC_AUTO_BOOT!=='0'};
+       pend={client:new YdpcClient(acc,{appendLog:(src,msg)=>log(src,msg),saveConfig:()=>save(accounts)}),acc,existing:false,attempts:0};
+      }
+      if(b.name)pend.acc.name=String(b.name).trim().slice(0,32);
+      await pend.client.sendSmsCode(user);
+      pend.lastSend=now;pend.attempts=0;pend.exp=now+10*60*1000;smsPending.set(user,pend);
+     }
+     log('PANEL','验证码已发送 '+mask(user));
+     return json(res,200,{ok:true});
+    }catch(e){log('PANEL','验证码发送失败 '+mask(user)+': '+(e&&e.message||e));
+     return json(res,502,{error:'发送失败: '+(e&&e.message||e)});}}
+   if(url==='/api/sms/login'){
+    const user=String(b.user||'').trim(),code=String(b.code||'').trim();
+    if(!/^1\d{10}$/.test(user)||!/^\d{4,8}$/.test(code))return json(res,400,{error:'手机号或验证码不正确'});
+    const pend=smsPending.get(user);
+    if(!pend||pend.exp<Date.now())return json(res,400,{error:'请先发送验证码（或验证码已过期）'});
+    if(++pend.attempts>5){smsPending.delete(user);return json(res,429,{error:'尝试过多，请重新发送验证码'});}
+    try{
+     const r=await pend.client.smsRelogin(code,user);
+     smsPending.delete(user);
+     if(!pend.existing){
+      if(b.name)pend.acc.name=String(b.name).trim().slice(0,32);
+      accounts.push(pend.acc);clients.push(pend.client);save(accounts);
+      log('PANEL','验证码登录添加账号 '+mask(user)+(PASS?'（登录态已加密落盘）':'（未设口令，重启丢失）'));
+     }else log('PANEL','验证码补登成功 '+mask(user));
+     pend.acc.features=pend.acc.features||{};if(pend.acc.features.keepAlive===false)pend.acc.features.keepAlive=true;
+     save(accounts);startClient(pend.client);
+     return json(res,200,{ok:true,vmCount:r.vmCount});
+    }catch(e){log('PANEL','验证码登录失败 '+mask(user)+': '+(e&&e.message||e));
+     return json(res,502,{error:'登录失败: '+(e&&e.message||e)});}}
    if(url==='/api/accounts'){
     const user=String(b.user||'').trim(),password=String(b.password||'');
     if(!/^1\d{10}$/.test(user)||!password)return json(res,400,{error:'手机号或密码不正确'});
