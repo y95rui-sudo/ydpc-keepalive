@@ -6,8 +6,9 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 256m
-    # 面板只发布到宿主127.0.0.1，局域网/公网连不上；远程访问走SSH隧道
-    ports: ["127.0.0.1:18767:18767"]
+    # 面板发布到局域网（访问密码保护）：浏览器开 http://宿主机局域网IP:18767
+    # 勿在路由器做公网端口转发；只想本机访问改回 "127.0.0.1:18767:18767"
+    ports: ["0.0.0.0:18767:18767"]
     environment:
       YDPC_ACCOUNTS: "${YDPC_ACCOUNTS:-}"
       YDPC_PASSPHRASE: "${YDPC_PASSPHRASE:?请在.env填写强口令}"
