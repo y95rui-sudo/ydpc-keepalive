@@ -1,17 +1,24 @@
 # 移动云电脑保活（独立版）
 从cloud保活面板精简：只保活移动云电脑（和家亲/爱家），多账号、自动开机守护、心跳+数据面保活。
-纯本地、凭证口令加密落盘、健康口只绑127.0.0.1、日志手机号打码。
+纯本地、凭证口令加密落盘、日志手机号打码。带Web面板：账号状态、保活开关、日志、添加/删除账号。
+
+## 面板
+- 地址 http://127.0.0.1:18767 ，只绑本机，局域网/公网连不上。
+- 访问密码：`YDPC_PANEL_PASSWORD`，不设则用 `YDPC_PASSPHRASE`。登录5次错锁5分钟。
+- 远程看面板走SSH隧道：`ssh -L 18767:127.0.0.1:18767 用户@玩客云IP`，再开 http://127.0.0.1:18767
+- 健康检查 http://127.0.0.1:18767/healthz
 
 ## Docker版
-cd docker && cp .env.example .env  # 填账号密码和强口令
+cd docker && cp .env.example .env  # 填强口令；账号可留空，启动后在面板添加
 docker compose up -d --build
-首次登录成功后可把.env里YDPC_ACCOUNTS清空（凭证已加密存卷，口令别改）。
+# 老版本compose用 docker-compose up -d --build
+首次导入/面板添加后凭证加密存卷，.env里YDPC_ACCOUNTS可清空（口令别改）。
 
 ## 青龙版
-把整个目录放青龙 scripts/ydpc-keepalive/，环境变量加 YDPC_ACCOUNTS、YDPC_PASSPHRASE，
-手动运行 qinglong/ydpc_keepalive_ql.js（常驻，单例锁防重复）。
+把整个目录放青龙 scripts/ydpc-keepalive/，环境变量加 YDPC_PASSPHRASE（必填，兼面板密码，
+或另加 YDPC_PANEL_PASSWORD），YDPC_ACCOUNTS 可留空在面板添加。
+手动运行 qinglong/ydpc_keepalive_ql.js（常驻，单例锁防重复）。面板同上只绑127。
 
 ## 说明
 - 密码登录（和家亲主账号）；短信登录账号请先在爱家App设密码。
-- 健康检查 http://127.0.0.1:18767
 - 逆向官方协议，平台改版可能失效；副卡先试。
