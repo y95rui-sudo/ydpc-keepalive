@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 移动云电脑保活（独立精简版）：纯本地、凭证口令加密、Web面板只绑127+访问密码
+// 移动云电脑保活（独立精简版）：纯本地、凭证口令加密、Web面板局域网访问+访问密码
 const fs=require('fs'),path=require('path'),crypto=require('crypto'),http=require('http');
 const {YdpcClient}=require('./ydpc/ydpc_client');
 const DATA=process.env.YDPC_DATA_DIR||path.join(__dirname,'..','data');
@@ -7,7 +7,7 @@ fs.mkdirSync(DATA,{recursive:true,mode:0o700});
 const CFG=path.join(DATA,'accounts.enc.json');
 const PASS=process.env.YDPC_PASSPHRASE||'';
 const PANEL_PASS=process.env.YDPC_PANEL_PASSWORD||PASS;
-const BIND=process.env.YDPC_BIND||'127.0.0.1'; // Docker里设0.0.0.0，靠compose只发布宿主127.0.0.1
+const BIND=process.env.YDPC_BIND||'0.0.0.0'; // 默认局域网可访问（访问密码保护）；只想本机设 YDPC_BIND=127.0.0.1
 const PORT=parseInt(process.env.YDPC_HEALTH_PORT||process.env.YDPC_PANEL_PORT||'18767');
 function key(){return crypto.scryptSync(PASS,'ydpc-keepalive-v1',32)}
 function save(accs){if(!PASS)return;const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key(),iv);
@@ -108,16 +108,31 @@ async function add(){const[code,d]=await api('/api/accounts','POST',{user:docume
  if(code!==200)alert(d.error||'添加失败');render();}
 render();setInterval(()=>{if(csrf&&document.activeElement&&document.activeElement.tagName!=='INPUT')render();},10000);
 </script></body></html>`;
+// Host白名单：本机+局域网私有地址/本机名放行，公网域名/IP拒绝（防DNS重绑定；面板另有访问密码+CSRF）
+function hostAllowed(h){
+ let host=String(h||'').trim().toLowerCase();if(!host)return false;
+ if(host.startsWith('[')){const end=host.indexOf(']');if(end<0)return false;
+  const ip=host.slice(1,end);
+  return ip==='::1'||/^f[cd][0-9a-f]{2}:/.test(ip)||/^fe[89ab][0-9a-f]:/.test(ip);}
+ host=host.replace(/:\d+$/,'').replace(/\.$/,'');
+ if(host==='localhost'||host.endsWith('.local')||/^[a-z0-9-]+$/.test(host))return true;
+ const m=/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);if(!m)return false;
+ if(m.slice(1).some(x=>+x>255))return false;
+ const a=+m[1],b=+m[2];
+ return a===127||a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||
+  (a===169&&b===254)||(a===100&&b>=64&&b<=127);
+}
 const server=http.createServer(async(req,res)=>{
  try{
-  const host=String(req.headers.host||'').replace(/:\d+$/,'');
-  if(!['127.0.0.1','localhost','[::1]'].includes(host))return json(res,403,{error:'仅本机访问'});
+  if(!hostAllowed(req.headers.host))return json(res,403,{error:'仅局域网/本机访问'});
+  if(req.method==='POST'&&req.headers.origin&&!hostAllowed(String(req.headers.origin).replace(/^https?:\/\//,'')))
+   return json(res,403,{error:'来源不允许'});
   const url=req.url.split('?')[0];
   if(req.method==='GET'&&(url==='/'||url==='/index.html')){
    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store',
     'Content-Security-Policy':"default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';connect-src 'self'",
     'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY'});return res.end(PAGE);}
-  if(url==='/healthz')return json(res,200,{ok:true,accounts:statusList()});
+  if(url==='/healthz')return json(res,200,authed(req)?{ok:true,accounts:statusList()}:{ok:true});
   if(req.method==='POST'&&url==='/api/login'){
    const ip=req.socket.remoteAddress||'';const f=fails.get(ip);
    if(f&&f.until>Date.now())return json(res,429,{error:'尝试过多，稍后再试'});
@@ -213,5 +228,5 @@ const server=http.createServer(async(req,res)=>{
 (async()=>{for(const c of clients)await startClient(c);
  log('START','保活已启动，账号数 '+clients.length);
  if(!PANEL_PASS)log('WARN','未设 YDPC_PANEL_PASSWORD/YDPC_PASSPHRASE，面板无法登录');
- server.listen(PORT,BIND,()=>log('PANEL','面板 http://127.0.0.1:'+PORT+'（只绑本机，远程用SSH隧道）'));})();
+ server.listen(PORT,BIND,()=>log('PANEL','面板 http://'+BIND+':'+PORT+'（局域网用本机IP:'+PORT+' 访问，访问密码保护；勿做公网端口转发）'));})();
 process.on('SIGTERM',()=>{clients.forEach(c=>c.stopKeepAliveWorker&&c.stopKeepAliveWorker());process.exit(0)});
